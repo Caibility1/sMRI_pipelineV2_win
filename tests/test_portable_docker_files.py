@@ -194,6 +194,10 @@ class PortableDockerFileTests(unittest.TestCase):
     def test_runtime_launcher_preserves_single_license_candidate_as_array(self):
         text = self.read("scripts/steps/smri_docker_launcher.ps1")
         self.assertIn("$LicenseCandidates = @(@(", text)
+        self.assertIn("$CodeMountArgs = @(", text)
+        self.assertIn("target=/workspace/smri_pipeline,readonly", text)
+        self.assertIn("PIPELINE_DIR=/workspace/smri_pipeline", text)
+        self.assertIn("& docker run --rm @CodeMountArgs $Image $Command --help", text)
 
 
 

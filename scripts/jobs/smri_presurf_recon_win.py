@@ -70,14 +70,28 @@ def run_docker_job(
 
 
 def build_mode(args: argparse.Namespace, batch_dir: Path) -> dict[str, object]:
+    if args.use_external_seg:
+        return {
+            "mode": "standard",
+            "source_dir": batch_dir / "6_seg",
+            "target_root": batch_dir / "7_presurf",
+            "report_path": batch_dir / "logs" / "postprocessing_report.md",
+            "submitted_jobs": batch_dir / "manifests" / "submitted_post_jobs.csv",
+            "presurf_summary": "30_presurf_summary.csv",
+            "recon_summary": "40_recon_summary.csv",
+            "run_presurf": True,
+            "recon_script": "recon_all.sh",
+        }
     return {
-        "mode": "standard",
-        "source_dir": batch_dir / "6_seg",
-        "target_root": batch_dir / "7_presurf",
+        "mode": "direct_masked",
+        "source_dir": batch_dir / "3_skullstrip" / "data",
+        "target_root": batch_dir / "7_recon",
         "report_path": batch_dir / "logs" / "postprocessing_report.md",
         "submitted_jobs": batch_dir / "manifests" / "submitted_post_jobs.csv",
-        "presurf_summary": "30_presurf_summary.csv",
+        "presurf_summary": "",
         "recon_summary": "40_recon_summary.csv",
+        "run_presurf": False,
+        "recon_script": "recon_infant_masked.sh",
     }
 
 def write_report(ctx: PipelineContext, report_path: Path) -> None:
@@ -97,6 +111,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_common_args(parser)
     parser.add_argument("--submit", action="store_true")
     parser.add_argument("--Qsubmit", dest="qsubmit", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--use-external-seg",
+        action="store_true",
+        help="Use the legacy 6_seg -> presurf -> infant_recon_all --segfile route.",
+    )
     parser.add_argument("--presurf-only", action="store_true")
     parser.add_argument("--presurf-backend", type=parse_backend, default=os.environ.get("SMRI_PRESURF_BACKEND", "windows"))
     parser.add_argument("--recon-backend", type=parse_backend, default=os.environ.get("SMRI_RECON_BACKEND", "wsl"))
@@ -108,6 +127,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.qsubmit:
         parser.error("--Qsubmit has been disabled. Denoised/questionable outputs must be segmented first; run standard --submit after valid 6_seg exists.")
+    if args.presurf_only and not args.use_external_seg:
+        parser.error("--presurf-only requires --use-external-seg because the default SHCH route skips presurf.")
     return args
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,7 +164,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Validation complete. Use --submit to run presurf/recon.")
         return 0
 
-    require_wsl(ctx, args.presurf_backend)
+    if mode["run_presurf"]:
+        require_wsl(ctx, args.presurf_backend)
     if not args.presurf_only:
         require_wsl(ctx, args.recon_backend)
 
@@ -156,7 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     }
     exit_code = 0
 
-    if args.presurf_backend == "windows":
+    if not mode["run_presurf"]:
+        record_status(ctx, {"step": "30_presurf_direct_masked", "backend": "skip", "status": "skipped"})
+        row["presurf_job_id"] = "skipped_direct_masked"
+    elif args.presurf_backend == "windows":
         code = run_step(
             ctx,
             f"30_presurf_{mode['mode']}",
@@ -226,19 +251,31 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.recon_backend not in {"wsl", "docker"}:
             raise SystemExit("Recon uses FreeSurfer infant_recon_all and currently supports --recon-backend wsl, docker, or skip.")
-        extra_env: dict[str, str | Path] = {"SMRI_RECON_JOBS": args.recon_jobs, "TARGET_ROOT": target_root, "REPORT_PATH": report_path}
+        extra_env: dict[str, str | Path] = {
+            "SMRI_RECON_JOBS": args.recon_jobs,
+            "SOURCE_DIR": source_dir,
+            "TARGET_ROOT": target_root,
+            "REPORT_PATH": report_path,
+        }
         if args.freesurfer_home:
             extra_env["FREESURFER_HOME"] = normalize_external_path(args.freesurfer_home)
         if args.fs_license:
             extra_env["FS_LICENSE"] = normalize_external_path(args.fs_license)
+        if mode["run_presurf"]:
+            recon_body = (
+                'bash "$PIPELINE_DIR/scripts/jobs/recon_all.sh" '
+                f'"$BATCH_DIR" "$PIPELINE_DIR" "$TARGET_ROOT" "{mode["recon_summary"]}" "$REPORT_PATH"'
+            )
+        else:
+            recon_body = (
+                'bash "$PIPELINE_DIR/scripts/jobs/recon_infant_masked.sh" '
+                f'"$BATCH_DIR" "$PIPELINE_DIR" "$SOURCE_DIR" "$TARGET_ROOT" "{mode["recon_summary"]}" "$REPORT_PATH"'
+            )
         if args.recon_backend == "wsl":
             code = run_wsl_job(
                 ctx,
                 f"40_recon_{mode['mode']}",
-                (
-                    'bash "$PIPELINE_DIR/scripts/jobs/recon_all.sh" '
-                    f'"$BATCH_DIR" "$PIPELINE_DIR" "$TARGET_ROOT" "{mode["recon_summary"]}" "$REPORT_PATH"'
-                ),
+                recon_body,
                 extra_env=extra_env,
                 log_dir=target_root / "logs",
             )
@@ -250,10 +287,7 @@ def main(argv: list[str] | None = None) -> int:
                 ctx,
                 f"40_recon_{mode['mode']}",
                 args.docker_tools_image,
-                (
-                    'bash "$PIPELINE_DIR/scripts/jobs/recon_all.sh" '
-                    f'"$BATCH_DIR" "$PIPELINE_DIR" "$TARGET_ROOT" "{mode["recon_summary"]}" "$REPORT_PATH"'
-                ),
+                recon_body,
                 extra_env=extra_env,
                 gpus=args.docker_gpus,
                 log_dir=target_root / "logs",
@@ -268,7 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     write_report(ctx, report_path)
     print(f"Postprocessing report: {report_path}")
     print(f"Submitted jobs manifest: {submitted_jobs}")
-    print(f"Presurf log: {target_root / 'logs' / ('30_presurf_' + str(mode['mode']) + '.log')}")
+    if mode["run_presurf"]:
+        print(f"Presurf log: {target_root / 'logs' / ('30_presurf_' + str(mode['mode']) + '.log')}")
     if not args.presurf_only:
         print(f"Recon log: {target_root / 'logs' / ('40_recon_' + str(mode['mode']) + '.log')}")
     return exit_code

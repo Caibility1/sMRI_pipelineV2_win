@@ -18,13 +18,19 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw "Docker CLI was not found. Install and start Docker Desktop first."
 }
 
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$CodeMountArgs = @(
+    "--mount", "type=bind,source=$RepoRoot,target=/workspace/smri_pipeline,readonly",
+    "--env", "PIPELINE_DIR=/workspace/smri_pipeline"
+)
+
 if (-not $PipelineArgs -or $PipelineArgs.Count -eq 0) {
-    & docker run --rm $Image $Command --help
+    & docker run --rm @CodeMountArgs $Image $Command --help
     exit $LASTEXITCODE
 }
 
 if ($PipelineArgs[0] -in @("-h", "--help")) {
-    & docker run --rm $Image $Command --help
+    & docker run --rm @CodeMountArgs $Image $Command --help
     exit $LASTEXITCODE
 }
 
@@ -43,7 +49,8 @@ if ($Command -eq "preprocess") {
     }
 }
 
-$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$DockerArgs += $CodeMountArgs
+
 $LicenseCandidates = @(@(
     $env:SMRI_FS_LICENSE,
     (Join-Path $RepoRoot "resources\software\freesurfer\license.txt")

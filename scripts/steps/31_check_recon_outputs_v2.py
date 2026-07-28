@@ -47,13 +47,14 @@ def parse_age(subject_name):
     return match.group(1) if match else ""
 
 
-def collect(root):
+def collect(root, input_mode="segmented"):
     rows = []
     if not root.is_dir():
         return rows
+    required_inputs = ["masked.nii.gz", "aseg.nii.gz"] if input_mode == "segmented" else ["masked.nii.gz"]
     for subject_dir in sorted([p for p in root.iterdir() if p.is_dir() and p.name != "logs"], key=lambda p: p.name):
         missing = []
-        for name in ["masked.nii.gz", "aseg.nii.gz"]:
+        for name in required_inputs:
             if not nonempty_file(subject_dir / name):
                 missing.append(name)
         if missing:
@@ -77,6 +78,7 @@ def collect(root):
         rows.append({
             "subject_name": subject_dir.name,
             "age_month": parse_age(subject_dir.name),
+            "input_mode": input_mode,
             "status": status,
             "error": error,
             "subject_dir": str(subject_dir),
@@ -88,7 +90,7 @@ def collect(root):
 
 def write_csv(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["subject_name", "age_month", "status", "error", "subject_dir", "masked", "aseg"]
+    fields = ["subject_name", "age_month", "input_mode", "status", "error", "subject_dir", "masked", "aseg"]
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
@@ -100,10 +102,11 @@ def main(argv=None):
     parser.add_argument("--batch-dir", required=True)
     parser.add_argument("--target-root")
     parser.add_argument("--summary-name", default="40_recon_summary.csv")
+    parser.add_argument("--input-mode", choices=["segmented", "masked"], default="segmented")
     args = parser.parse_args(argv)
     batch_dir = Path(args.batch_dir).resolve()
     target_root = Path(args.target_root).resolve() if args.target_root else batch_dir / "7_presurf"
-    rows = collect(target_root)
+    rows = collect(target_root, input_mode=args.input_mode)
     summary = batch_dir / "manifests" / args.summary_name
     write_csv(summary, rows)
     print(f"Wrote {summary}")

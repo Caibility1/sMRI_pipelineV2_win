@@ -37,6 +37,7 @@ class CommandBuilderTests(unittest.TestCase):
             "environment/wsl_env.sh",
             "docker/container_env.sh",
             "scripts/jobs/recon_all.sh",
+            "scripts/jobs/recon_infant_masked.sh",
             "bin/smri_presurf_recon.sh",
         ):
             self.assertFalse((REPO / relative).read_bytes().startswith(b"\xef\xbb\xbf"), relative)
@@ -46,6 +47,7 @@ class CommandBuilderTests(unittest.TestCase):
             "environment/wsl_env.sh",
             "docker/container_env.sh",
             "scripts/jobs/recon_all.sh",
+            "scripts/jobs/recon_infant_masked.sh",
         ):
             text = (REPO / relative).read_text(encoding="utf-8")
             source_at = text.index("SetUpFreeSurfer.sh\"")
@@ -58,10 +60,66 @@ class CommandBuilderTests(unittest.TestCase):
             )
 
     def test_recon_preserves_pipeline_python_before_freesurfer_setup(self):
-        text = (REPO / "scripts/jobs/recon_all.sh").read_text(encoding="utf-8")
-        resolve_at = text.index('PYTHON_BIN="$(command -v "$PYTHON_BIN")"')
-        source_at = text.index('source "${FREESURFER_HOME}/SetUpFreeSurfer.sh"')
-        self.assertLess(resolve_at, source_at)
+        for relative in ("scripts/jobs/recon_all.sh", "scripts/jobs/recon_infant_masked.sh"):
+            text = (REPO / relative).read_text(encoding="utf-8")
+            resolve_at = text.index('PYTHON_BIN="$(command -v "$PYTHON_BIN")"')
+            source_at = text.index('source "${FREESURFER_HOME}/SetUpFreeSurfer.sh"')
+            self.assertLess(resolve_at, source_at)
+
+    def test_shch_postprocess_defaults_to_masked_infant_route(self):
+        path = REPO / "scripts/jobs/smri_presurf_recon_win.py"
+        spec = importlib.util.spec_from_file_location("smri_presurf_recon_win_mode", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as temp:
+            batch = Path(temp)
+            direct = mod.build_mode(mod.parse_args([str(batch)]), batch)
+            external = mod.build_mode(mod.parse_args([str(batch), "--use-external-seg"]), batch)
+        self.assertEqual(direct["source_dir"], batch / "3_skullstrip" / "data")
+        self.assertEqual(direct["target_root"], batch / "7_recon")
+        self.assertFalse(direct["run_presurf"])
+        self.assertEqual(direct["recon_script"], "recon_infant_masked.sh")
+        self.assertEqual(external["source_dir"], batch / "6_seg")
+        self.assertEqual(external["target_root"], batch / "7_presurf")
+        self.assertTrue(external["run_presurf"])
+        self.assertEqual(external["recon_script"], "recon_all.sh")
+
+    def test_direct_masked_submit_skips_presurf_without_6_seg(self):
+        path = REPO / "scripts/jobs/smri_presurf_recon_win.py"
+        spec = importlib.util.spec_from_file_location("smri_presurf_recon_win_direct", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as temp:
+            batch = Path(temp) / "batch"
+            (batch / "3_skullstrip" / "data" / "SHCH001_24mo").mkdir(parents=True)
+            calls = []
+            old_run_step = mod.run_step
+            old_write_report = mod.write_report
+            old_record_status = mod.record_status
+            try:
+                mod.run_step = lambda *args, **kwargs: calls.append(args[1]) or 0
+                mod.write_report = lambda *args, **kwargs: None
+                mod.record_status = lambda *args, **kwargs: None
+                code = mod.main([
+                    str(batch),
+                    "--submit",
+                    "--recon-backend",
+                    "skip",
+                ])
+            finally:
+                mod.run_step = old_run_step
+                mod.write_report = old_write_report
+                mod.record_status = old_record_status
+            self.assertFalse((batch / "6_seg").exists())
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [])
+
+    def test_direct_infant_job_never_passes_external_segfile(self):
+        text = (REPO / "scripts/jobs/recon_infant_masked.sh").read_text(encoding="utf-8")
+        self.assertIn('infant_recon_all --s "$subj"', text)
+        self.assertIn('--masked "$mask_file"', text)
+        self.assertNotIn("--segfile", text)
+        self.assertIn('--input-mode "masked"', text)
 
     def test_python_step_command_uses_current_interpreter_and_script(self):
         mod = load_steps_module("smri_windows_utils.py")
@@ -229,7 +287,14 @@ class CommandBuilderTests(unittest.TestCase):
             try:
                 mod.run_step = lambda *args, **kwargs: calls.append(args[1]) or 0
                 mod.write_report = lambda *args, **kwargs: None
-                code = mod.main([str(batch_dir), "--submit", "--presurf-only", "--presurf-backend", "windows"])
+                code = mod.main([
+                    str(batch_dir),
+                    "--submit",
+                    "--use-external-seg",
+                    "--presurf-only",
+                    "--presurf-backend",
+                    "windows",
+                ])
             finally:
                 mod.run_step = old_run_step
                 mod.write_report = old_write_report

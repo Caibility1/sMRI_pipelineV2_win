@@ -405,6 +405,18 @@ class PreprocessingStage2Tests(unittest.TestCase):
             self.assertEqual(rows[0]["subject_name"], "0101010268_67mo")
             self.assertEqual(rows[0]["status"], "pending")
 
+    def test_recon_checker_masked_mode_does_not_require_external_aseg(self):
+        mod = load_script("31_check_recon_outputs_v2.py")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "7_recon"
+            subj = root / "SHCH001_24mo"
+            subj.mkdir(parents=True)
+            (subj / "masked.nii.gz").write_bytes(b"masked")
+            rows = mod.collect(root, input_mode="masked")
+        self.assertEqual(rows[0]["status"], "pending")
+        self.assertEqual(rows[0]["input_mode"], "masked")
+        self.assertEqual(rows[0]["error"], "")
+
 
     def test_recon_checker_marks_fatal_recon_log_as_failed(self):
         mod = load_script("31_check_recon_outputs_v2.py")
