@@ -74,6 +74,18 @@ class Stage1FileTests(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertIn("multiple T1", result.error)
 
+    def test_standardize_accepts_modality_tokens_in_middle_of_filename(self):
+        mod = load_script("1_standardize_t1_t2_v2.py")
+        with tempfile.TemporaryDirectory() as td:
+            subject = Path(td) / "sub001"
+            subject.mkdir()
+            (subject / "001_t1_mprage_t1.nii.gz").write_bytes(b"1")
+            (subject / "001_t2_space.nii.gz").write_bytes(b"2")
+            result = mod.inspect_subject(subject)
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.t1[0].name, "001_t1_mprage_t1.nii.gz")
+        self.assertEqual(result.t2[0].name, "001_t2_space.nii.gz")
+
     def test_standardize_accepts_mixed_subject_naming_across_batch(self):
         mod = load_script("1_standardize_t1_t2_v2.py")
         with tempfile.TemporaryDirectory() as td:

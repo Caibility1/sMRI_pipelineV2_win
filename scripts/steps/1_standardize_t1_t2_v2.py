@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -11,21 +12,32 @@ from types import SimpleNamespace
 
 SUMMARY_NAME = "01_copy_rename_summary.csv"
 
+MODALITY_PATTERNS = {
+    "T1": (
+        re.compile(r"(?<![a-z0-9])t1w?(?![a-z0-9])", re.IGNORECASE),
+        re.compile(r"(?<![a-z0-9])mprage(?![a-z0-9])", re.IGNORECASE),
+    ),
+    "T2": (
+        re.compile(r"(?<![a-z0-9])t2w?(?![a-z0-9])", re.IGNORECASE),
+        re.compile(r"(?<![a-z0-9])space(?![a-z0-9])", re.IGNORECASE),
+    ),
+}
+
 
 def is_nifti_gz(path):
     return path.is_file() and path.name.lower().endswith(".nii.gz")
 
 
 def modality_candidates(subject_dir, modality):
-    prefix = modality.lower()
     target_name = f"{modality.upper()}.nii.gz"
     out = []
     for path in subject_dir.iterdir():
         if not is_nifti_gz(path):
             continue
         name = path.name
-        lower = name.lower()
-        if name == target_name or lower.startswith(prefix):
+        if name.lower() == target_name.lower() or any(
+            pattern.search(name) for pattern in MODALITY_PATTERNS[modality.upper()]
+        ):
             out.append(path)
     return sorted(out, key=lambda p: p.name.lower())
 
